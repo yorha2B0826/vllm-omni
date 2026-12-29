@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
 
-from tests.helpers.stage_config import get_deploy_config_path
+from tests.helpers.stage_config import get_deploy_config_path, stage_config_path_for_run_level
 from vllm_omni.config.pipeline_registry import OMNI_PIPELINES, resolve_pipeline_config
 from vllm_omni.config.stage_config import load_deploy_config, merge_pipeline_deploy
 from vllm_omni.engine.duplex.config import DuplexSessionConfig
@@ -38,6 +39,22 @@ def checkpoint_factory(monkeypatch):
     monkeypatch.setattr(StageConfigFactory, "get_hf_config", lambda **kw: cfg)
     monkeypatch.setattr(StageConfigFactory, "try_infer_model_type", lambda **kw: "minicpmo")
     return StageConfigFactory
+
+
+@pytest.mark.parametrize("level", ["core_model", "advanced_model"])
+def test_ci_turn_deployment(checkpoint_factory, level):
+    path = Path(__file__).resolve().parents[3] / "e2e/minicpmo_5_5_turn.yaml"
+    config = stage_config_path_for_run_level(str(path), level)
+    assert config is not None
+    pipeline = checkpoint_factory.get_pipeline_config("checkpoint", True, config)
+    assert pipeline.model_type == "minicpmo_5_5_turn"
+    assert pipeline.duplex_plugin is None
+    stages = merge_pipeline_deploy(pipeline, load_deploy_config(config))
+    assert [stage.yaml_runtime["devices"] for stage in stages] == ["0,1", "0", "1"]
+    assert stages[0].yaml_engine_args["tensor_parallel_size"] == 2
+    for stage in stages:
+        assert stage.session_mode == "turn"
+        assert (stage.yaml_engine_args.get("load_format") == "dummy") == (level == "core_model")
 
 
 @pytest.mark.parametrize("mode", ["duplex", "turn", "thinker"])

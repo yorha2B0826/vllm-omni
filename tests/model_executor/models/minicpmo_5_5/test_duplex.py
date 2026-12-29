@@ -42,16 +42,25 @@ def checkpoint_factory(monkeypatch):
 
 
 @pytest.mark.parametrize("level", ["core_model", "advanced_model"])
-def test_ci_turn_deployment(checkpoint_factory, level):
+def test_ci_turn_deployment(monkeypatch, checkpoint_factory, level):
+    from vllm_omni.platforms import current_omni_platform
+
+    monkeypatch.setattr(current_omni_platform, "device_name", "cuda")
     path = Path(__file__).resolve().parents[3] / "e2e/minicpmo_5_5_turn.yaml"
     config = stage_config_path_for_run_level(str(path), level)
     assert config is not None
     pipeline = checkpoint_factory.get_pipeline_config("checkpoint", True, config)
     assert pipeline.model_type == "minicpmo_5_5_turn"
     assert pipeline.duplex_plugin is None
-    stages = merge_pipeline_deploy(pipeline, load_deploy_config(config))
+    deploy = load_deploy_config(config)
+    stages = merge_pipeline_deploy(pipeline, deploy)
     assert [stage.yaml_runtime["devices"] for stage in stages] == ["0,1", "0", "1"]
     assert stages[0].yaml_engine_args["tensor_parallel_size"] == 2
+    talker = stages[1].yaml_engine_args
+    assert talker["enforce_eager"] and not talker.get("speculative_config")
+    assert stages[1].yaml_extras["default_sampling_params"]["stop_token_ids"] == [6561]
+    codec = deploy.connectors["connector_of_shared_memory"]["extra"]
+    assert (codec["codec_chunk_frames"], codec["codec_left_context_frames"]) == (50, 3)
     for stage in stages:
         assert stage.session_mode == "turn"
         assert (stage.yaml_engine_args.get("load_format") == "dummy") == (level == "core_model")
@@ -428,6 +437,33 @@ def test_deployment_modalities(monkeypatch, audio):
     assert caps.emits_audio == audio
     assert not caps.supports_action_capture
     assert not caps.supports_chat_completions
+
+
+@pytest.mark.parametrize("platform", ["cuda", "npu"])
+def test_tp2_speech_deployment(monkeypatch, platform):
+    from vllm_omni.model_executor.models.minicpmo_4_5.talker_kstep_contract import talker_kstep_frames
+    from vllm_omni.platforms import current_omni_platform
+
+    monkeypatch.setattr(current_omni_platform, "device_name", platform)
+    deploy = load_deploy_config(get_deploy_config_path("minicpmo_5_5_audio.yaml"))
+    stages = merge_pipeline_deploy(OMNI_PIPELINES[deploy.pipeline], deploy)
+    assert all(s.yaml_engine_args["max_num_seqs"] == deploy.duplex_session.max_sessions == 8 for s in stages)
+    talker, vocoder = (s.yaml_engine_args for s in stages[1:])
+    assert vocoder["additional_config"]["tts_cache_setup"]
+    assert vocoder["additional_config"]["tts_first_flush_min"] == 8
+    step = talker_kstep_frames(stages[1].model_stage, talker.get("speculative_config"))
+    stop_ids = stages[1].yaml_extras["default_sampling_params"]["stop_token_ids"]
+    if platform == "cuda":
+        codec = deploy.connectors["connector_of_shared_memory"]["extra"]
+        assert step == codec["codec_first_chunk_frames"] == 13
+        assert codec["codec_chunk_frames"] == 25
+        assert talker["async_scheduling"] is False
+        assert 1 in stop_ids
+        assert not talker["enforce_eager"] and talker["hf_overrides"]["duplex_talker_backbone_graph"]
+    else:
+        assert step == 0 and talker["enforce_eager"]
+        assert stop_ids == [6561]
+        assert not talker.get("attention_backend")
 
 
 @pytest.mark.parametrize(("stage_id", "expected_dims"), [(0, 3), (1, 0)], ids=["thinker", "talker"])

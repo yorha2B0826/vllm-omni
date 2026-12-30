@@ -1,5 +1,3 @@
-# Opt-in long-context duplex speech for GPUs with more than 80 GB on GPU 0.
-# Leave VLLM_OMNI_MINICPMO_5_5_SESSION_MODE unset or set it to duplex.
 base_config: ../../vllm_omni/deploy/minicpmo_5_5.yaml
 
 duplex_session:

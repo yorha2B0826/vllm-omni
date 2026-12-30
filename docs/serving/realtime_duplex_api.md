@@ -549,8 +549,8 @@ Use a vLLM build that provides `vllm.model_executor.models.minicpmo5_5.MiniCPMO5
 Set `MODEL_PATH` to a checkpoint with
 `text_model_type="qwen3_5_moe_text"`. With no overrides, `minicpmo_5_5.yaml`
 starts three-stage realtime speech with CUDA graphs and pipelined
-synthesis. This is the `duplex` profile. It needs two BF16-capable GPUs
-and more than 80 GB of memory on GPU 0. On two 80 GB H100s, use one
+synthesis. This is the `duplex` profile. It needs two 80 GB+ BF16-capable GPUs
+(such as two 80 GB H100s). For TP2 sharding across both GPUs, use one
 of the TP2 profiles below.
 
 ```bash
@@ -558,10 +558,13 @@ vllm-omni serve "$MODEL_PATH" --omni --trust-remote-code --port 8099 \
     --stage-init-timeout 1800 --init-timeout 1800
 ```
 
-This profile runs the full BF16 Thinker on GPU 0 with a memory fraction
-of 0.91 and a 98,304-token context.
+This profile runs the full BF16 Thinker (TP1) on GPU 0 with a memory fraction
+of 0.94, a 32,768-token context, a 2,048-token batch budget, and
+`skip_mm_profiling: true` so KV cache fits on an 80 GB GPU.
 The Talker and causal vocoder share GPU 1 with fractions of 0.25 and 0.58.
-The 32-session admission limit does not guarantee 32 full contexts.
+All three stages share a 16-session limit (`max_sessions: 16`,
+`max_num_seqs: 16`), which does not guarantee 16 full contexts, and skipping
+multimodal profiling omits the startup estimate for multimodal activations.
 The Thinker selects `attention_config.flash_attn_version: 3` for Hopper
 (SM90). On other CUDA architectures, override this setting in a deployment
 overlay if needed. Scaled JPEG decoding can change image pixels. Set

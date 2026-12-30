@@ -151,7 +151,7 @@ def test_default_pipeline(monkeypatch, checkpoint_factory, mode):
     assert deploy.session_mode == mode
     assert len(stages) == 3
     assert all(stage.session_mode == mode for stage in stages)
-    assert all(stage.yaml_engine_args["max_num_seqs"] == (64 if mode == "turn" else 32) for stage in stages)
+    assert all(stage.yaml_engine_args["max_num_seqs"] == (64 if mode == "turn" else 16) for stage in stages)
     assert deploy.stages[2].num_replicas == (2 if mode == "turn" else 1)
     assert stages[0].yaml_engine_args["dtype"] == "bfloat16"
     assert stages[0].yaml_engine_args["enable_flashinfer_autotune"] is True
@@ -183,6 +183,10 @@ def test_default_pipeline(monkeypatch, checkpoint_factory, mode):
     else:
         assert [stage.yaml_runtime["devices"] for stage in stages] == ["0", "1", "1"]
         assert stages[0].yaml_engine_args["tensor_parallel_size"] == 1
+        assert stages[0].yaml_engine_args["max_model_len"] == 32768
+        assert stages[0].yaml_engine_args["max_num_batched_tokens"] == 2048
+        assert stages[0].yaml_engine_args["gpu_memory_utilization"] == 0.94
+        assert stages[0].yaml_engine_args["skip_mm_profiling"] is True
         assert graphs["cudagraph_mode"] == "FULL_DECODE_ONLY"
         assert talker["hf_overrides"]["duplex_talker_backbone_graph"] is True
         assert talker["hf_overrides"]["duplex_talker_nonterminal_graph"] is True
@@ -936,8 +940,13 @@ def test_duplex_deployment_shares_graphs_and_speech_settings(monkeypatch, checkp
     assert deploy.session_mode == "duplex"
     assert [stage["supports_local_pd_rotation"] for stage in actual] == [True, False, False]
     capacity = deploy.duplex_session.max_sessions
-    assert capacity == 32 and deploy.duplex_session.collect_stats
+    assert capacity == 16 and deploy.duplex_session.collect_stats
     assert all(s["max_num_seqs"] == s["duplex_max_sessions"] == capacity for s in actual)
+    assert actual[0]["tensor_parallel_size"] == 1
+    assert actual[0]["max_model_len"] == 32768
+    assert actual[0]["max_num_batched_tokens"] == 2048
+    assert actual[0]["gpu_memory_utilization"] == 0.94
+    assert actual[0]["skip_mm_profiling"] is True
     assert max(actual[0]["compilation_config"].cudagraph_capture_sizes) == capacity
     assert actual[1]["gpu_memory_utilization"] + actual[2]["gpu_memory_utilization"] < 1
     opts = actual[0]["additional_config"]

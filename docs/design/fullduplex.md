@@ -3061,7 +3061,7 @@ into the fixed convolution filters before capture. With `tts_hift_fp16`
 enabled, it also casts the waveform decoder's filters once while keeping
 the pitch predictor in its native precision.
 The Thinker admits one new prefill per scheduling step to limit the cost
-of uncommon batch layouts. Up to 32 sessions can remain active and
+of uncommon batch layouts. Up to 16 sessions can remain active and
 share decode steps.
 
 With `duplex_cache_ref_audio` enabled and no LoRA, each Thinker worker
@@ -3125,9 +3125,9 @@ interval between packets. Compare playback deadlines and audio duration
 alongside packet latency.
 
 The default `duplex` profile uses the same speech and sampling settings for all
-sessions. All three stages share the 32-session limit. The
+sessions. All three stages share the 16-session limit. The
 Thinker captures decode graphs for batches of one through eight and
-for larger batches up to 32. For repeated sampling policies it replays
+for larger batches up to 16. For repeated sampling policies it replays
 temperature, top-k, top-p and softmax in a CUDA graph. Random draws and
 the check for the end of a chunk stay outside the graph.
 

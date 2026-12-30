@@ -1,9 +1,6 @@
-# Opt-in >80 GB GPU (e.g. H200) MiniCPM-o 5.5 duplex speech overlay.
-# Inherits the default duplex pipeline from minicpmo_5_5.yaml and restores
-# 32 sessions, 98,304 context, 8,192 batched tokens, 0.91 memory utilization,
-# and startup multimodal profiling. Keep VLLM_OMNI_MINICPMO_5_5_SESSION_MODE
-# unset (or set to "duplex") when passing this overlay.
-base_config: minicpmo_5_5.yaml
+# Opt-in long-context duplex speech for GPUs with more than 80 GB on GPU 0.
+# Leave VLLM_OMNI_MINICPMO_5_5_SESSION_MODE unset or set it to duplex.
+base_config: ../../vllm_omni/deploy/minicpmo_5_5.yaml
 
 duplex_session:
   max_sessions: 32

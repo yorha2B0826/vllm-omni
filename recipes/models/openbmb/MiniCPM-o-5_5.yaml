@@ -97,8 +97,8 @@ variants:
     supported_hardware: *cuda_pairs
     description: >-
       Realtime speech with CUDA graphs and pipelined synthesis on two 80 GB+
-      GPUs (16 sessions, 32,768 context). On >80 GB GPUs (such as H200), pass
-      --deploy-config vllm_omni/deploy/minicpmo_5_5_h200.yaml (keep
+      GPUs (16 sessions, 32,768 context). For longer contexts on GPUs with more than 80 GB, pass
+      --deploy-config recipes/OpenBMB/MiniCPM-o-5_5-long-context.yaml (keep
       VLLM_OMNI_MINICPMO_5_5_SESSION_MODE unset or "duplex") for 32 sessions
       and 98,304 context.
     extra_env:
@@ -310,7 +310,7 @@ troubleshooting:
       hardware: [h100]
     body: |
       The default `duplex` profile skips multimodal profiling and caps context
-      at 32,768 tokens to fit on an 80 GB GPU 0, while `minicpmo_5_5_h200.yaml`
+      at 32,768 tokens to fit on an 80 GB GPU 0, while the long-context recipe
       requires >80 GB on GPU 0. If large multimodal inputs or longer contexts
       still exhaust GPU 0 memory, use the TP2 speech deployment
       (`minicpmo_5_5_audio.yaml`) or the TP2 Thinker to split weights across
@@ -387,7 +387,7 @@ guide: |
 
   - Use two visible NVIDIA GPUs per server. Without a profile selector the
     runtime defaults to CUDA-graph speech (`minicpmo_5_5.yaml`, 16 sessions,
-    32,768 context) which fits on two 80 GB H100s; use `minicpmo_5_5_h200.yaml`
+    32,768 context) which fits on two 80 GB H100s. Use the long-context recipe
     on >80 GB GPUs (32 sessions, 98,304 context) or choose TP2 speech / Thinker
     only for 98,304 context on 80 GB H100s.
   - Use a trusted checkpoint with `text_model_type: qwen3_5_moe_text` and
@@ -408,7 +408,7 @@ guide: |
   | Speech (TP2) | Thinker rank 0 + Talker | Thinker rank 1 + vocoder | 98,304 | 8 realtime sessions |
   | Thinker only (TP2) | Thinker rank 0 | Thinker rank 1 | 98,304 | 8 realtime sessions |
   | Speech (CUDA graphs) | Full Thinker | Talker + vocoder | 32,768 | 16 realtime sessions |
-  | Speech (CUDA graphs, H200) | Full Thinker | Talker + vocoder | 98,304 | 32 realtime sessions |
+  | Speech (CUDA graphs, long context) | Full Thinker | Talker + vocoder | 98,304 | 32 realtime sessions |
   | Turn-based chat and TTS | Full Thinker | Talker + two vocoder replicas | 4,096 | 64 sequences per stage |
 
   The checkpoint's 262,144 positions exceed the serving limits above.
@@ -448,6 +448,6 @@ guide: |
 
   - [MiniCPM-o 5.5 realtime API and turn-mode setup](https://github.com/vllm-project/vllm-omni/blob/main/docs/serving/realtime_duplex_api.md#minicpm-o-55)
   - [Deployment profiles](https://github.com/vllm-project/vllm-omni/blob/main/vllm_omni/deploy/minicpmo_5_5.yaml)
-  - [H200 deployment profile](https://github.com/vllm-project/vllm-omni/blob/main/vllm_omni/deploy/minicpmo_5_5_h200.yaml)
+  - [Long-context duplex recipe](https://github.com/vllm-project/vllm-omni/blob/main/recipes/OpenBMB/MiniCPM-o-5_5-long-context.yaml)
   - [TP2 speech deployment](https://github.com/vllm-project/vllm-omni/blob/main/vllm_omni/deploy/minicpmo_5_5_audio.yaml)
   - [Omni-DuplexEval benchmark](https://github.com/vllm-project/vllm-omni/blob/main/docs/cli/bench/serve.md#omni-duplexeval-realtime-benchmark)

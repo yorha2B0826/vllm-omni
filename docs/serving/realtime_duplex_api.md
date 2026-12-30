@@ -565,8 +565,10 @@ The Talker and causal vocoder share GPU 1 with fractions of 0.25 and 0.58.
 All three stages share a 16-session limit (`max_sessions: 16`,
 `max_num_seqs: 16`), which does not guarantee 16 full contexts, and skipping
 multimodal profiling omits the startup estimate for multimodal activations.
-For GPUs with more than 80 GB of memory on GPU 0 (such as H200), pass
-`--deploy-config vllm_omni/deploy/minicpmo_5_5_h200.yaml` (with
+If GPU 0 has more than 80 GB of memory, you can use the
+[long-context recipe](gh-file:recipes/OpenBMB/MiniCPM-o-5_5-long-context.yaml).
+From the repository root, pass
+`--deploy-config recipes/OpenBMB/MiniCPM-o-5_5-long-context.yaml` (with
 `VLLM_OMNI_MINICPMO_5_5_SESSION_MODE` unset or set to `duplex`) to retain the
 32-session, 98,304-token context, 8,192-token batch budget, and 0.91 memory
 fraction profile with multimodal profiling enabled.

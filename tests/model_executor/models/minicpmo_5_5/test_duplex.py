@@ -932,24 +932,16 @@ def test_duplex_sampler_uses_session_policy_in_batch_order():
 
 
 @pytest.mark.parametrize(
-    ("deploy_path", "expected_capacity", "expected_len", "expected_batched", "expected_util", "expected_skip_mm"),
+    ("deploy_name", "expected_capacity", "expected_len", "expected_batched", "expected_util", "expected_skip_mm"),
     [
-        pytest.param(None, 16, 32768, 2048, 0.94, True, id="default"),
-        pytest.param(
-            str(_REPO_ROOT / "recipes/OpenBMB/MiniCPM-o-5_5-long-context.yaml"),
-            32,
-            98304,
-            8192,
-            0.91,
-            False,
-            id="long-context",
-        ),
+        ("minicpmo_5_5.yaml", 16, 32768, 2048, 0.94, True),
+        ("minicpmo_5_5_h200.yaml", 32, 98304, 8192, 0.91, False),
     ],
 )
 def test_duplex_deployment_shares_graphs_and_speech_settings(
     monkeypatch,
     checkpoint_factory,
-    deploy_path,
+    deploy_name,
     expected_capacity,
     expected_len,
     expected_batched,
@@ -959,14 +951,14 @@ def test_duplex_deployment_shares_graphs_and_speech_settings(
     from vllm_omni.engine.stage_init_utils import _project_omni_stage_engine_args
 
     monkeypatch.delenv("VLLM_OMNI_MINICPMO_5_5_SESSION_MODE", raising=False)
-    path = deploy_path or get_deploy_config_path("minicpmo_5_5.yaml")
+    path = get_deploy_config_path(deploy_name)
     deploy = load_deploy_config(path)
     assert deploy.pipeline == checkpoint_factory.get_pipeline_config("checkpoint", True, path).model_type
     structured = checkpoint_factory.create_from_model(
         "checkpoint",
         trust_remote_code=True,
         cli_overrides={},
-        deploy_config_path=deploy_path,
+        deploy_config_path=None if deploy_name == "minicpmo_5_5.yaml" else path,
     )
     actual = [_project_omni_stage_engine_args(structured.stage_by_id(i)) for i in range(3)]
     assert deploy.session_mode == "duplex"

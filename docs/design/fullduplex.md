@@ -2895,7 +2895,7 @@ cancels its tasks and releases its recordings.
 The [default CUDA deployment](../serving/realtime_duplex_api.md#minicpm-o-55)
 uses `minicpmo_5_5.yaml` for both session modes. Checkpoint discovery reads
 the selected pipeline from the same file as an explicit launch.
-The optional [long-context recipe](gh-file:recipes/OpenBMB/MiniCPM-o-5_5-long-context.yaml)
+The optional [H200 deployment profile](gh-file:vllm_omni/deploy/minicpmo_5_5_h200.yaml)
 restores the 32-session, 98,304-token duplex profile on larger GPUs.
 With `VLLM_OMNI_MINICPMO_5_5_SESSION_MODE` unset or set to `duplex`,
 the three-stage speech pipeline runs the full BF16 Thinker on GPU 0

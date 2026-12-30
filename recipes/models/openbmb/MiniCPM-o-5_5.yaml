@@ -400,6 +400,7 @@ guide: |
   | Speech (TP2) | Thinker rank 0 + Talker | Thinker rank 1 + vocoder | 98,304 | 8 realtime sessions |
   | Thinker only (TP2) | Thinker rank 0 | Thinker rank 1 | 98,304 | 8 realtime sessions |
   | Speech (CUDA graphs) | Full Thinker | Talker + vocoder | 32,768 | 16 realtime sessions |
+  | Speech (CUDA graphs, H200) | Full Thinker | Talker + vocoder | 98,304 | 32 realtime sessions |
   | Turn-based chat and TTS | Full Thinker | Talker + two vocoder replicas | 4,096 | 64 sequences per stage |
 
   The checkpoint's 262,144 positions exceed the serving limits above.
@@ -439,5 +440,6 @@ guide: |
 
   - [MiniCPM-o 5.5 realtime API and turn-mode setup](https://github.com/vllm-project/vllm-omni/blob/main/docs/serving/realtime_duplex_api.md#minicpm-o-55)
   - [Deployment profiles](https://github.com/vllm-project/vllm-omni/blob/main/vllm_omni/deploy/minicpmo_5_5.yaml)
+  - [H200 deployment profile](https://github.com/vllm-project/vllm-omni/blob/main/vllm_omni/deploy/minicpmo_5_5_h200.yaml)
   - [TP2 speech deployment](https://github.com/vllm-project/vllm-omni/blob/main/vllm_omni/deploy/minicpmo_5_5_audio.yaml)
   - [Omni-DuplexEval benchmark](https://github.com/vllm-project/vllm-omni/blob/main/docs/cli/bench/serve.md#omni-duplexeval-realtime-benchmark)

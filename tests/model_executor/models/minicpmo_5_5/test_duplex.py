@@ -926,27 +926,46 @@ def test_duplex_sampler_uses_session_policy_in_batch_order():
     assert fallback == [(0.6, 50.0, 0.9), (0.6, 50.0, 0.9)]
 
 
-def test_duplex_deployment_shares_graphs_and_speech_settings(monkeypatch, checkpoint_factory):
+@pytest.mark.parametrize(
+    ("deploy_name", "expected_capacity", "expected_len", "expected_batched", "expected_util", "expected_skip_mm"),
+    [
+        ("minicpmo_5_5.yaml", 16, 32768, 2048, 0.94, True),
+        ("minicpmo_5_5_h200.yaml", 32, 98304, 8192, 0.91, None),
+    ],
+)
+def test_duplex_deployment_shares_graphs_and_speech_settings(
+    monkeypatch,
+    checkpoint_factory,
+    deploy_name,
+    expected_capacity,
+    expected_len,
+    expected_batched,
+    expected_util,
+    expected_skip_mm,
+):
     from vllm_omni.engine.stage_init_utils import _project_omni_stage_engine_args
 
     monkeypatch.delenv("VLLM_OMNI_MINICPMO_5_5_SESSION_MODE", raising=False)
-    path = get_deploy_config_path("minicpmo_5_5.yaml")
+    path = get_deploy_config_path(deploy_name)
     deploy = load_deploy_config(path)
     assert deploy.pipeline == checkpoint_factory.get_pipeline_config("checkpoint", True, path).model_type
     structured = checkpoint_factory.create_from_model(
-        "checkpoint", trust_remote_code=True, cli_overrides={}, deploy_config_path=None
+        "checkpoint",
+        trust_remote_code=True,
+        cli_overrides={},
+        deploy_config_path=None if deploy_name == "minicpmo_5_5.yaml" else path,
     )
     actual = [_project_omni_stage_engine_args(structured.stage_by_id(i)) for i in range(3)]
     assert deploy.session_mode == "duplex"
     assert [stage["supports_local_pd_rotation"] for stage in actual] == [True, False, False]
     capacity = deploy.duplex_session.max_sessions
-    assert capacity == 16 and deploy.duplex_session.collect_stats
+    assert capacity == expected_capacity and deploy.duplex_session.collect_stats
     assert all(s["max_num_seqs"] == s["duplex_max_sessions"] == capacity for s in actual)
     assert actual[0]["tensor_parallel_size"] == 1
-    assert actual[0]["max_model_len"] == 32768
-    assert actual[0]["max_num_batched_tokens"] == 2048
-    assert actual[0]["gpu_memory_utilization"] == 0.94
-    assert actual[0]["skip_mm_profiling"] is True
+    assert actual[0]["max_model_len"] == expected_len
+    assert actual[0]["max_num_batched_tokens"] == expected_batched
+    assert actual[0]["gpu_memory_utilization"] == expected_util
+    assert actual[0].get("skip_mm_profiling") is expected_skip_mm
     assert max(actual[0]["compilation_config"].cudagraph_capture_sizes) == capacity
     assert actual[1]["gpu_memory_utilization"] + actual[2]["gpu_memory_utilization"] < 1
     opts = actual[0]["additional_config"]

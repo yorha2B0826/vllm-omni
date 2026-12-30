@@ -41,11 +41,12 @@ def checkpoint_factory(monkeypatch):
     return StageConfigFactory
 
 
+@pytest.mark.parametrize("platform", ["cuda", "npu"])
 @pytest.mark.parametrize("level", ["core_model", "advanced_model"])
-def test_ci_turn_deployment(monkeypatch, checkpoint_factory, level):
+def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
     from vllm_omni.platforms import current_omni_platform
 
-    monkeypatch.setattr(current_omni_platform, "device_name", "cuda")
+    monkeypatch.setattr(current_omni_platform, "device_name", platform)
     path = Path(__file__).resolve().parents[3] / "e2e/minicpmo_5_5_turn.yaml"
     config = stage_config_path_for_run_level(str(path), level)
     assert config is not None
@@ -60,10 +61,66 @@ def test_ci_turn_deployment(monkeypatch, checkpoint_factory, level):
     assert talker["enforce_eager"] and not talker.get("speculative_config")
     assert stages[1].yaml_extras["default_sampling_params"]["stop_token_ids"] == [6561]
     codec = deploy.connectors["connector_of_shared_memory"]["extra"]
-    assert (codec["codec_chunk_frames"], codec["codec_left_context_frames"]) == (50, 3)
+    assert (codec["codec_first_chunk_frames"], codec["codec_chunk_frames"], codec["codec_left_context_frames"]) == (
+        50,
+        50,
+        3,
+    )
+    if platform == "npu":
+        thinker = stages[0].yaml_engine_args
+        assert thinker["attention_config"] == {}
+        assert thinker["skip_mm_profiling"] is True
+        assert thinker["max_num_batched_tokens"] == 2048
+        assert thinker["compilation_config"]["cudagraph_mode"] == "NONE"
+        assert talker["async_scheduling"] is False
+        assert stages[2].yaml_engine_args["async_scheduling"] is False
     for stage in stages:
         assert stage.session_mode == "turn"
         assert (stage.yaml_engine_args.get("load_format") == "dummy") == (level == "core_model")
+
+
+def test_npu_thinker_duplex_ci_deployment(monkeypatch, checkpoint_factory):
+    from vllm_omni.platforms import current_omni_platform
+
+    monkeypatch.setattr(current_omni_platform, "device_name", "npu")
+    path = Path(__file__).resolve().parents[3] / "e2e/minicpmo_5_5_duplex_thinker_npu.yaml"
+    pipeline = checkpoint_factory.get_pipeline_config("checkpoint", True, str(path))
+    assert pipeline.model_type == "minicpmo_5_5_thinker_only"
+    assert pipeline.duplex_plugin is not None
+    deploy = load_deploy_config(path)
+    (stage,) = merge_pipeline_deploy(pipeline, deploy)
+    assert stage.session_mode == "duplex"
+    assert stage.yaml_runtime["devices"] == "0,1"
+    args = stage.yaml_engine_args
+    assert args["tensor_parallel_size"] == 2
+    assert args["enforce_eager"] is True
+    assert args["attention_config"] == {}
+    assert args["skip_mm_profiling"] is True
+    assert args["max_num_seqs"] == deploy.duplex_session.max_sessions == 2
+    assert args["compilation_config"]["cudagraph_mode"] == "NONE"
+
+
+@pytest.mark.parametrize(
+    ("recipe", "devices", "tp"),
+    [
+        ("recipes/OpenBMB/MiniCPM-o-5_5-910B2.yaml", ["0,1", "0", "1"], 2),
+        ("recipes/OpenBMB/MiniCPM-o-5_5-950DT.yaml", ["0", "0", "0"], 1),
+    ],
+)
+def test_ascend_duplex_recipe_deployments(monkeypatch, recipe, devices, tp):
+    from vllm_omni.platforms import current_omni_platform
+
+    monkeypatch.setattr(current_omni_platform, "device_name", "npu")
+    root = Path(__file__).resolve().parents[4]
+    deploy = load_deploy_config(root / recipe)
+    stages = merge_pipeline_deploy(OMNI_PIPELINES[deploy.pipeline], deploy)
+    assert [stage.yaml_runtime["devices"] for stage in stages] == devices
+    assert stages[0].yaml_engine_args["tensor_parallel_size"] == tp
+    assert stages[0].yaml_engine_args["attention_config"] == {}
+    assert stages[0].yaml_engine_args["skip_mm_profiling"] is True
+    assert stages[1].yaml_engine_args["enforce_eager"] is True
+    assert not stages[1].yaml_engine_args.get("speculative_config")
+    assert stages[2].yaml_engine_args["additional_config"]["code2wav_enable_npu_graph"] is True
 
 
 @pytest.mark.parametrize("mode", ["duplex", "turn", "thinker"])

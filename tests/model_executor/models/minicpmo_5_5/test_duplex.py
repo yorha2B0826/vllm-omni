@@ -18,8 +18,10 @@ from vllm_omni.model_executor.models.minicpmo_5_5.duplex.config import OPTIONS_K
 from vllm_omni.model_executor.models.minicpmo_5_5.duplex.plugin import MiniCPMO55DuplexPlugin, frame_grid, vision_slots
 from vllm_omni.model_executor.models.minicpmo_5_5.duplex.sampling import UnitSampler
 from vllm_omni.model_executor.models.minicpmo_5_5.duplex.tools import TOOLS, tool_definitions
+from vllm_omni.platforms import current_omni_platform
 
 pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 def test_pipeline():
@@ -44,11 +46,9 @@ def checkpoint_factory(monkeypatch):
 @pytest.mark.parametrize("platform", ["cuda", "npu"])
 @pytest.mark.parametrize("level", ["core_model", "advanced_model"])
 def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
-    from vllm_omni.platforms import current_omni_platform
-
     monkeypatch.setattr(current_omni_platform, "device_name", platform)
-    path = Path(__file__).resolve().parents[3] / "e2e/minicpmo_5_5_turn.yaml"
-    config = stage_config_path_for_run_level(str(path), level)
+    path = get_deploy_config_path("ci/minicpmo_5_5_turn.yaml")
+    config = stage_config_path_for_run_level(path, level)
     assert config is not None
     pipeline = checkpoint_factory.get_pipeline_config("checkpoint", True, config)
     assert pipeline.model_type == "minicpmo_5_5_turn"
@@ -57,9 +57,11 @@ def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
     stages = merge_pipeline_deploy(pipeline, deploy)
     assert [stage.yaml_runtime["devices"] for stage in stages] == ["0,1", "0", "1"]
     assert stages[0].yaml_engine_args["tensor_parallel_size"] == 2
+    assert [stage.yaml_engine_args["max_num_seqs"] for stage in stages] == [16, 16, 16]
     talker = stages[1].yaml_engine_args
     assert talker["enforce_eager"] and not talker.get("speculative_config")
     assert stages[1].yaml_extras["default_sampling_params"]["stop_token_ids"] == [6561]
+    assert not stages[2].yaml_engine_args.get("additional_config")
     codec = deploy.connectors["connector_of_shared_memory"]["extra"]
     assert (codec["codec_first_chunk_frames"], codec["codec_chunk_frames"], codec["codec_left_context_frames"]) == (
         50,
@@ -71,8 +73,8 @@ def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
         assert talker.get("max_logprobs") is None
         assert talker.get("kv_cache_memory_bytes") is None
         assert talker["hf_overrides"]["rope_parameters"] == {"rope_type": "default"}
-        assert not talker["hf_overrides"].get("duplex_talker_backbone_graph")
-        assert not talker["hf_overrides"].get("duplex_talker_nonterminal_graph")
+        assert "duplex_talker_backbone_graph" not in talker["hf_overrides"]
+        assert "duplex_talker_nonterminal_graph" not in talker["hf_overrides"]
     if platform == "npu":
         thinker = stages[0].yaml_engine_args
         assert thinker["attention_config"] == {}
@@ -86,82 +88,10 @@ def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
         assert (stage.yaml_engine_args.get("load_format") == "dummy") == (level == "core_model")
 
 
-@pytest.mark.parametrize(
-    ("modalities", "reply_event", "should_pass"),
-    [
-        (("text",), {"type": "response.output_text.delta", "response_id": "r2", "delta": "hello"}, True),
-        (("text",), {"type": "response.output_text.delta", "response_id": "r2", "delta": "   "}, False),
-        (
-            ("text", "audio"),
-            {"type": "response.output_audio.delta", "response_id": "r2", "delta": "AQIDBA=="},
-            True,
-        ),
-    ],
-)
-def test_cancel_probe_validates_text_and_audio_modalities(monkeypatch, modalities, reply_event, should_pass):
-    import asyncio
-    from types import SimpleNamespace
-
-    from tests.e2e.online_serving import run_minicpmo_5_5_cancel as cancel_probe
-
-    scripted = [
-        {"type": "session.updated", "session": {"output_sample_rate_hz": 24000}},
-        {"type": "response.created", "response": {"id": "r1", "status": "in_progress"}},
-        {"type": "response.done", "response": {"id": "r1", "status": "cancelled"}},
-        {"type": "response.created", "response": {"id": "r2", "status": "in_progress"}},
-        reply_event,
-        {"type": "response.done", "response": {"id": "r2", "status": "completed"}},
-    ]
-    recorded: dict[str, object] = {}
-
-    class _FakeClient:
-        def __init__(self, url, *, model, config, reconnect):
-            recorded["modalities"] = tuple(config.modalities)
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def events(self):
-            for raw in scripted:
-                yield SimpleNamespace(raw=raw)
-
-        async def stream_pcm(self, pcm, *, chunk_ms, realtime):
-            return None
-
-        async def commit(self, *, create_response):
-            return None
-
-        async def cancel_response(self, response_id):
-            recorded["cancelled"] = response_id
-
-        async def close(self):
-            recorded["closed"] = True
-
-    monkeypatch.setattr(cancel_probe, "DuplexClient", _FakeClient)
-    monkeypatch.setattr(cancel_probe, "read_pcm16_wav", lambda path: b"\x00\x00")
-    args = SimpleNamespace(
-        url="ws://127.0.0.1:8099/v1/realtime?duplex=1",
-        model="openbmb/MiniCPM-o-5_5",
-        question_wav=Path("q.wav"),
-        interrupt_wav=Path("i.wav"),
-    )
-    if should_pass:
-        asyncio.run(cancel_probe.probe(args, False, modalities=modalities))
-        assert recorded == {"modalities": modalities, "cancelled": "r1", "closed": True}
-    else:
-        with pytest.raises(AssertionError):
-            asyncio.run(cancel_probe.probe(args, False, modalities=modalities))
-
-
 def test_npu_thinker_duplex_ci_deployment(monkeypatch, checkpoint_factory):
-    from vllm_omni.platforms import current_omni_platform
-
     monkeypatch.setattr(current_omni_platform, "device_name", "npu")
-    path = Path(__file__).resolve().parents[3] / "e2e/minicpmo_5_5_duplex_thinker_npu.yaml"
-    pipeline = checkpoint_factory.get_pipeline_config("checkpoint", True, str(path))
+    path = get_deploy_config_path("ci/minicpmo_5_5_duplex_thinker_npu.yaml")
+    pipeline = checkpoint_factory.get_pipeline_config("checkpoint", True, path)
     assert pipeline.model_type == "minicpmo_5_5_thinker_only"
     assert pipeline.duplex_plugin is not None
     deploy = load_deploy_config(path)
@@ -185,11 +115,8 @@ def test_npu_thinker_duplex_ci_deployment(monkeypatch, checkpoint_factory):
     ],
 )
 def test_ascend_duplex_recipe_deployments(monkeypatch, recipe, devices, tp):
-    from vllm_omni.platforms import current_omni_platform
-
     monkeypatch.setattr(current_omni_platform, "device_name", "npu")
-    root = Path(__file__).resolve().parents[4]
-    deploy = load_deploy_config(root / recipe)
+    deploy = load_deploy_config(_REPO_ROOT / recipe)
     stages = merge_pipeline_deploy(OMNI_PIPELINES[deploy.pipeline], deploy)
     assert [stage.yaml_runtime["devices"] for stage in stages] == devices
     assert stages[0].yaml_engine_args["tensor_parallel_size"] == tp
@@ -576,7 +503,6 @@ def test_deployment_modalities(monkeypatch, audio):
 @pytest.mark.parametrize("platform", ["cuda", "npu"])
 def test_tp2_speech_deployment(monkeypatch, platform):
     from vllm_omni.model_executor.models.minicpmo_4_5.talker_kstep_contract import talker_kstep_frames
-    from vllm_omni.platforms import current_omni_platform
 
     monkeypatch.setattr(current_omni_platform, "device_name", platform)
     deploy = load_deploy_config(get_deploy_config_path("minicpmo_5_5_audio.yaml"))

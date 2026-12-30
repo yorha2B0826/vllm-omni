@@ -66,6 +66,13 @@ def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
         50,
         3,
     )
+    if platform == "cuda":
+        assert not talker.get("attention_backend")
+        assert talker.get("max_logprobs") is None
+        assert talker.get("kv_cache_memory_bytes") is None
+        assert talker["hf_overrides"]["rope_parameters"] == {"rope_type": "default"}
+        assert not talker["hf_overrides"].get("duplex_talker_backbone_graph")
+        assert not talker["hf_overrides"].get("duplex_talker_nonterminal_graph")
     if platform == "npu":
         thinker = stages[0].yaml_engine_args
         assert thinker["attention_config"] == {}
@@ -77,6 +84,76 @@ def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
     for stage in stages:
         assert stage.session_mode == "turn"
         assert (stage.yaml_engine_args.get("load_format") == "dummy") == (level == "core_model")
+
+
+@pytest.mark.parametrize(
+    ("modalities", "reply_event", "should_pass"),
+    [
+        (("text",), {"type": "response.output_text.delta", "response_id": "r2", "delta": "hello"}, True),
+        (("text",), {"type": "response.output_text.delta", "response_id": "r2", "delta": "   "}, False),
+        (
+            ("text", "audio"),
+            {"type": "response.output_audio.delta", "response_id": "r2", "delta": "AQIDBA=="},
+            True,
+        ),
+    ],
+)
+def test_cancel_probe_validates_text_and_audio_modalities(monkeypatch, modalities, reply_event, should_pass):
+    import asyncio
+    from types import SimpleNamespace
+
+    from tests.e2e.online_serving import run_minicpmo_5_5_cancel as cancel_probe
+
+    scripted = [
+        {"type": "session.updated", "session": {"output_sample_rate_hz": 24000}},
+        {"type": "response.created", "response": {"id": "r1", "status": "in_progress"}},
+        {"type": "response.done", "response": {"id": "r1", "status": "cancelled"}},
+        {"type": "response.created", "response": {"id": "r2", "status": "in_progress"}},
+        reply_event,
+        {"type": "response.done", "response": {"id": "r2", "status": "completed"}},
+    ]
+    recorded: dict[str, object] = {}
+
+    class _FakeClient:
+        def __init__(self, url, *, model, config, reconnect):
+            recorded["modalities"] = tuple(config.modalities)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def events(self):
+            for raw in scripted:
+                yield SimpleNamespace(raw=raw)
+
+        async def stream_pcm(self, pcm, *, chunk_ms, realtime):
+            return None
+
+        async def commit(self, *, create_response):
+            return None
+
+        async def cancel_response(self, response_id):
+            recorded["cancelled"] = response_id
+
+        async def close(self):
+            recorded["closed"] = True
+
+    monkeypatch.setattr(cancel_probe, "DuplexClient", _FakeClient)
+    monkeypatch.setattr(cancel_probe, "read_pcm16_wav", lambda path: b"\x00\x00")
+    args = SimpleNamespace(
+        url="ws://127.0.0.1:8099/v1/realtime?duplex=1",
+        model="openbmb/MiniCPM-o-5_5",
+        question_wav=Path("q.wav"),
+        interrupt_wav=Path("i.wav"),
+    )
+    if should_pass:
+        asyncio.run(cancel_probe.probe(args, False, modalities=modalities))
+        assert recorded == {"modalities": modalities, "cancelled": "r1", "closed": True}
+    else:
+        with pytest.raises(AssertionError):
+            asyncio.run(cancel_probe.probe(args, False, modalities=modalities))
 
 
 def test_npu_thinker_duplex_ci_deployment(monkeypatch, checkpoint_factory):

@@ -597,6 +597,11 @@ For the previous eight-session, text-only TP2 deployment, set
 across both GPUs in eager mode. For TP2 speech, use
 `--deploy-config vllm_omni/deploy/minicpmo_5_5_audio.yaml`. The Talker
 shares GPU 0 with the Thinker and the vocoder shares GPU 1.
+On CUDA, the Talker uses decode graphs and a 4 GiB KV cache. It can
+send the first 13 codec frames to the vocoder in one step. Subsequent
+units contain up to 25 frames. The TP2 Thinker and FP32 vocoder stay
+in eager mode.
+
 The [H100 recipe](gh-file:recipes/OpenBMB/MiniCPM-o-5_5-H100.md) covers
 both eight-session layouts. Custom YAMLs with `pipeline: minicpmo_5_5` keep
 their single Thinker stage. Use `pipeline: minicpmo_5_5_thinker_only`

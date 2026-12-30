@@ -80,8 +80,10 @@ def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
         assert thinker["attention_config"] == {}
         assert thinker["skip_mm_profiling"] is True
         assert thinker["max_num_batched_tokens"] == 2048
+        assert thinker["kv_cache_memory_bytes"] == 4294967296
         assert thinker["compilation_config"]["cudagraph_mode"] == "NONE"
         assert talker["async_scheduling"] is False
+        assert talker["kv_cache_memory_bytes"] == 2147483648
         assert stages[2].yaml_engine_args["async_scheduling"] is False
     for stage in stages:
         assert stage.session_mode == "turn"
@@ -523,7 +525,10 @@ def test_tp2_speech_deployment(monkeypatch, platform):
         assert codec["codec_chunk_frames"] == 25
         assert talker["async_scheduling"] is False
         assert 1 in stop_ids
-        assert not talker["enforce_eager"] and talker["hf_overrides"]["duplex_talker_backbone_graph"]
+        assert not talker["enforce_eager"]
+        assert talker["hf_overrides"]["duplex_talker_backbone_graph"] is True
+        assert talker["hf_overrides"]["duplex_talker_nonterminal_graph"] is True
+        assert talker["hf_overrides"]["duplex_talker_unit_graph"] is False
     else:
         assert step == 0 and talker["enforce_eager"]
         assert stop_ids == [6561]

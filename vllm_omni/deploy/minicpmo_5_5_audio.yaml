@@ -115,4 +115,5 @@ platforms:
         hf_overrides:
           <<: *talker_rope
           duplex_talker_nonterminal_graph: true
+          duplex_talker_unit_graph: false
           duplex_talker_backbone_graph: true

@@ -98,7 +98,8 @@ variants:
     description: >-
       Realtime speech with CUDA graphs and pipelined synthesis on two 80 GB+
       GPUs (16 sessions, 32,768 context). On >80 GB GPUs (such as H200), pass
-      --deploy-config vllm_omni/deploy/minicpmo_5_5_h200.yaml for 32 sessions
+      --deploy-config vllm_omni/deploy/minicpmo_5_5_h200.yaml (keep
+      VLLM_OMNI_MINICPMO_5_5_SESSION_MODE unset or "duplex") for 32 sessions
       and 98,304 context.
     extra_env:
       VLLM_OMNI_MINICPMO_5_5_SESSION_MODE: "duplex"

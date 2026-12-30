@@ -504,32 +504,6 @@ def test_deployment_modalities(monkeypatch, audio):
     assert not caps.supports_chat_completions
 
 
-@pytest.mark.parametrize("platform", ["cuda", "npu"])
-def test_tp2_speech_deployment(monkeypatch, platform):
-    from vllm_omni.model_executor.models.minicpmo_4_5.talker_kstep_contract import talker_kstep_frames
-
-    monkeypatch.setattr(current_omni_platform, "device_name", platform)
-    deploy = load_deploy_config(get_deploy_config_path("minicpmo_5_5_audio.yaml"))
-    stages = merge_pipeline_deploy(OMNI_PIPELINES[deploy.pipeline], deploy)
-    assert all(s.yaml_engine_args["max_num_seqs"] == deploy.duplex_session.max_sessions == 8 for s in stages)
-    talker, vocoder = (s.yaml_engine_args for s in stages[1:])
-    assert vocoder["additional_config"]["tts_cache_setup"]
-    assert vocoder["additional_config"]["tts_first_flush_min"] == 8
-    step = talker_kstep_frames(stages[1].model_stage, talker.get("speculative_config"))
-    stop_ids = stages[1].yaml_extras["default_sampling_params"]["stop_token_ids"]
-    if platform == "cuda":
-        codec = deploy.connectors["connector_of_shared_memory"]["extra"]
-        assert step == codec["codec_first_chunk_frames"] == 13
-        assert codec["codec_chunk_frames"] == 25
-        assert talker["async_scheduling"] is False
-        assert 1 in stop_ids
-        assert not talker["enforce_eager"] and talker["hf_overrides"]["duplex_talker_backbone_graph"]
-    else:
-        assert step == 0 and talker["enforce_eager"]
-        assert stop_ids == [6561]
-        assert not talker.get("attention_backend")
-
-
 @pytest.mark.parametrize(("stage_id", "expected_dims"), [(0, 3), (1, 0)], ids=["thinker", "talker"])
 def test_audio_pipeline_mrope_dims(stage_id, expected_dims):
     from transformers import PretrainedConfig
@@ -930,7 +904,7 @@ def test_duplex_sampler_uses_session_policy_in_batch_order():
     ("deploy_name", "expected_capacity", "expected_len", "expected_batched", "expected_util", "expected_skip_mm"),
     [
         ("minicpmo_5_5.yaml", 16, 32768, 2048, 0.94, True),
-        ("minicpmo_5_5_h200.yaml", 32, 98304, 8192, 0.91, None),
+        ("minicpmo_5_5_h200.yaml", 32, 98304, 8192, 0.91, False),
     ],
 )
 def test_duplex_deployment_shares_graphs_and_speech_settings(

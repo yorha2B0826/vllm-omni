@@ -2902,6 +2902,10 @@ the three-stage speech pipeline runs the full BF16 Thinker on GPU 0
 and shares GPU 1 between the Talker and vocoder. Set it to `thinker`
 for the eager TP2 Thinker with up to eight text-only sessions or
 `turn` for turn-based speech with FP16 Flow and HiFT.
+Ascend A3 CI selects `turn` or `thinker` from the same file. Both modes
+use eager TP2 on NPU. The Thinker-only cancellation test limits admission
+and scheduling to two sessions and does not require the speech decoder.
+
 The separate `minicpmo_5_5_audio.yaml` runs TP2 speech with an eight-session
 limit shared by all three stages. On CUDA, only the Talker enables
 decode graphs. Its 13-frame step matches the opening codec block described

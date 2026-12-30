@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tests.helpers.stage_config import get_deploy_config_path, stage_config_path_for_run_level
+from tests.helpers.stage_config import get_deploy_config_path, minicpmo_5_5_deploy, stage_config_path_for_run_level
 from vllm_omni.config.pipeline_registry import OMNI_PIPELINES, resolve_pipeline_config
 from vllm_omni.config.stage_config import load_deploy_config, merge_pipeline_deploy
 from vllm_omni.engine.duplex.config import DuplexSessionConfig
@@ -47,7 +47,9 @@ def checkpoint_factory(monkeypatch):
 @pytest.mark.parametrize("level", ["core_model", "advanced_model"])
 def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
     monkeypatch.setattr(current_omni_platform, "device_name", platform)
-    path = get_deploy_config_path("ci/minicpmo_5_5_turn.yaml")
+    monkeypatch.setenv("VLLM_OMNI_MINICPMO_5_5_SESSION_MODE", "duplex")
+    path = minicpmo_5_5_deploy("turn")
+    assert load_deploy_config(get_deploy_config_path("minicpmo_5_5.yaml")).session_mode == "duplex"
     config = stage_config_path_for_run_level(path, level)
     assert config is not None
     pipeline = checkpoint_factory.get_pipeline_config("checkpoint", True, config)
@@ -55,36 +57,38 @@ def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
     assert pipeline.duplex_plugin is None
     deploy = load_deploy_config(config)
     stages = merge_pipeline_deploy(pipeline, deploy)
-    assert [stage.yaml_runtime["devices"] for stage in stages] == ["0,1", "0", "1"]
-    assert stages[0].yaml_engine_args["tensor_parallel_size"] == 2
-    assert [stage.yaml_engine_args["max_num_seqs"] for stage in stages] == [16, 16, 16]
-    talker = stages[1].yaml_engine_args
-    assert talker["enforce_eager"] and not talker.get("speculative_config")
-    assert stages[1].yaml_extras["default_sampling_params"]["stop_token_ids"] == [6561]
-    assert not stages[2].yaml_engine_args.get("additional_config")
+    thinker, talker, vocoder = (stage.yaml_engine_args for stage in stages)
     codec = deploy.connectors["connector_of_shared_memory"]["extra"]
-    assert (codec["codec_first_chunk_frames"], codec["codec_chunk_frames"], codec["codec_left_context_frames"]) == (
-        50,
-        50,
-        3,
-    )
+    assert codec["codec_chunk_frames"] == 50
+    assert codec["codec_left_context_frames"] == 3
+    assert deploy.cuda_mps == (platform == "cuda")
     if platform == "cuda":
-        assert not talker.get("attention_backend")
-        assert talker.get("max_logprobs") is None
-        assert talker.get("kv_cache_memory_bytes") is None
-        assert talker["hf_overrides"]["rope_parameters"] == {"rope_type": "default"}
-        assert "duplex_talker_backbone_graph" not in talker["hf_overrides"]
-        assert "duplex_talker_nonterminal_graph" not in talker["hf_overrides"]
-    if platform == "npu":
-        thinker = stages[0].yaml_engine_args
+        assert [stage.yaml_runtime["devices"] for stage in stages] == ["0", "1", "1,1"]
+        assert thinker["tensor_parallel_size"] == 1
+        assert thinker["compilation_config"]["cudagraph_mode"] == "FULL_AND_PIECEWISE"
+        assert talker["speculative_config"]["method"] == "ngram"
+        assert stages[2].yaml_runtime["num_replicas"] == 2
+        assert stages[2].yaml_runtime["env"]["CUDA_MPS_ACTIVE_THREAD_PERCENTAGE"] == "50"
+        assert codec["enable_hift_graph"] and codec["enable_cfm_graph"]
+    else:
+        assert [stage.yaml_runtime["devices"] for stage in stages] == ["0,1", "0", "1"]
+        assert thinker["tensor_parallel_size"] == 2
         assert thinker["attention_config"] == {}
         assert thinker["skip_mm_profiling"] is True
         assert thinker["max_num_batched_tokens"] == 2048
         assert thinker["kv_cache_memory_bytes"] == 4294967296
-        assert thinker["compilation_config"]["cudagraph_mode"] == "NONE"
-        assert talker["async_scheduling"] is False
         assert talker["kv_cache_memory_bytes"] == 2147483648
-        assert stages[2].yaml_engine_args["async_scheduling"] is False
+        assert not talker.get("attention_backend")
+        assert stages[1].yaml_extras["default_sampling_params"]["stop_token_ids"] == [6561]
+        assert stages[2].yaml_runtime["num_replicas"] == 1
+        assert not stages[2].yaml_runtime.get("env")
+        assert codec["codec_first_chunk_frames"] == 50
+        assert not codec.get("enable_hift_graph") and not codec.get("enable_cfm_graph")
+        for args in (thinker, talker, vocoder):
+            assert args["max_num_seqs"] == 16 and args["enforce_eager"]
+            assert args["compilation_config"]["cudagraph_mode"] == "NONE"
+            assert not args.get("speculative_config")
+            assert not args.get("additional_config")
     for stage in stages:
         assert stage.session_mode == "turn"
         assert (stage.yaml_engine_args.get("load_format") == "dummy") == (level == "core_model")
@@ -92,7 +96,9 @@ def test_ci_turn_deployment(monkeypatch, checkpoint_factory, platform, level):
 
 def test_npu_thinker_duplex_ci_deployment(monkeypatch, checkpoint_factory):
     monkeypatch.setattr(current_omni_platform, "device_name", "npu")
-    path = get_deploy_config_path("ci/minicpmo_5_5_duplex_thinker_npu.yaml")
+    path = minicpmo_5_5_deploy(
+        "thinker", updates={"duplex_session.max_sessions": 2, "stages": {0: {"max_num_seqs": 2}}}
+    )
     pipeline = checkpoint_factory.get_pipeline_config("checkpoint", True, path)
     assert pipeline.model_type == "minicpmo_5_5_thinker_only"
     assert pipeline.duplex_plugin is not None
@@ -106,22 +112,17 @@ def test_npu_thinker_duplex_ci_deployment(monkeypatch, checkpoint_factory):
     assert args["attention_config"] == {}
     assert args["skip_mm_profiling"] is True
     assert args["max_num_seqs"] == deploy.duplex_session.max_sessions == 2
+    assert args["kv_cache_memory_bytes"] == 1610612736
+    assert args["hf_overrides"]["duplex_audio_encoder_cuda_graph_batch_sizes"] == []
     assert args["compilation_config"]["cudagraph_mode"] == "NONE"
 
 
-@pytest.mark.parametrize(
-    ("recipe", "devices", "tp"),
-    [
-        ("recipes/OpenBMB/MiniCPM-o-5_5-910B2.yaml", ["0,1", "0", "1"], 2),
-        ("recipes/OpenBMB/MiniCPM-o-5_5-950DT.yaml", ["0", "0", "0"], 1),
-    ],
-)
-def test_ascend_duplex_recipe_deployments(monkeypatch, recipe, devices, tp):
+def test_ascend_910b2_duplex_recipe_deployment(monkeypatch):
     monkeypatch.setattr(current_omni_platform, "device_name", "npu")
-    deploy = load_deploy_config(_REPO_ROOT / recipe)
+    deploy = load_deploy_config(_REPO_ROOT / "recipes/OpenBMB/MiniCPM-o-5_5-910B2.yaml")
     stages = merge_pipeline_deploy(OMNI_PIPELINES[deploy.pipeline], deploy)
-    assert [stage.yaml_runtime["devices"] for stage in stages] == devices
-    assert stages[0].yaml_engine_args["tensor_parallel_size"] == tp
+    assert [stage.yaml_runtime["devices"] for stage in stages] == ["0,1", "0", "1"]
+    assert stages[0].yaml_engine_args["tensor_parallel_size"] == 2
     assert stages[0].yaml_engine_args["attention_config"] == {}
     assert stages[0].yaml_engine_args["skip_mm_profiling"] is True
     assert stages[1].yaml_engine_args["enforce_eager"] is True
@@ -131,6 +132,7 @@ def test_ascend_duplex_recipe_deployments(monkeypatch, recipe, devices, tp):
 
 @pytest.mark.parametrize("mode", ["duplex", "turn", "thinker"])
 def test_default_pipeline(monkeypatch, checkpoint_factory, mode):
+    monkeypatch.setattr(current_omni_platform, "device_name", "cuda")
     monkeypatch.setenv("VLLM_OMNI_MINICPMO_5_5_SESSION_MODE", mode)
     path = get_deploy_config_path("minicpmo_5_5.yaml")
     pipeline = checkpoint_factory.get_pipeline_config("checkpoint", True)

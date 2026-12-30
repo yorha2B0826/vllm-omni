@@ -803,8 +803,11 @@ graph capture. A successful request does not guarantee gap-free playback.
 
 The same `minicpmo_5_5.yaml` also serves turn-based chat completions and TTS.
 Select a profile at startup and restart the server to switch profiles.
-For `turn`, install `s3tokenizer==0.3.0` and make
+For `turn`, install `s3tokenizer==0.3.0`. On CUDA, also make
 `nvidia-cuda-mps-control` available on the executable path.
+On Ascend A3, the NPU settings in the same YAML disable CUDA MPS and
+use an eager TP2 Thinker across devices 0 and 1, with the Talker on
+device 0 and one Code2Wav worker on device 1.
 
 ```bash
 VLLM_OMNI_MINICPMO_5_5_SESSION_MODE=turn \
@@ -814,7 +817,7 @@ VLLM_OMNI_MINICPMO_5_5_SESSION_MODE=turn \
 
 For high concurrency this command starts four API processes sharing one
 set of stage workers. Keep one API process for realtime duplex.
-Turn mode gives the BF16 Thinker GPU 0 with `gpu_memory_utilization: 0.93`
+On CUDA, turn mode gives the BF16 Thinker GPU 0 with `gpu_memory_utilization: 0.93`
 to leave room for its KV cache on an RTX 6000D. The Talker shares GPU 1
 with two Code2Wav replicas running FP16 Flow/HiFT at `token2wav_cfg_rate: 0.25`.
 On larger GPUs such as H200 or L20X, you can restore the previous placement
